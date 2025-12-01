@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="UTF-8">
+<title>المساعد الطبي</title>
+
+<style>
+body {
+    font-family: 'Tajawal', sans-serif;
+    background: #f5f6fa;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 40px;
+    direction: rtl;
+}
+.chat-box {
+    width: 500px;
+    background: #fff;
+    padding: 20px;
+    border-radius: 12px;
+    box-shadow: 0 0 10px rgba(0,0,0,0.1);
+    overflow-y: auto;
+    max-height: 400px;
+}
+.msg { margin: 10px 0; padding: 10px 12px; border-radius: 12px; display: flex; align-items: center; gap: 10px; }
+.user { background: #0078d7; color: white; text-align: right; justify-content: flex-end; }
+.bot { background: #e9ecef; color: #222; text-align: left; justify-content: flex-start; }
+
+button {
+    margin-top: 8px;
+    padding: 10px 20px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    background: #0078d7;
+    color: white;
+}
+#record-btn.recording { background: #d70000; }
+
+input, #file-input {
+    margin-top: 10px;
+    padding: 10px;
+    width: 400px;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+}
+.audio-btn {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    font-size: 22px;
+}
+</style>
+</head>
+
+<body>
+<h2>🤖 المساعد الطبي الذكي</h2>
+
+<div class="chat-box" id="chat-box"></div>
+
+<input id="user-input" placeholder="اكتب سؤالك هنا..." />
+<button id="send-btn" onclick="sendMessage()">إرسال</button>
+<button id="record-btn" onclick="toggleRecording()">🎙️ تسجيل</button>
+<input type="file" id="file-input" accept="image/*" onchange="sendImage()" />
+
+<!-- Popup -->
+<div id="question-popup" 
+     style="display:none; position:fixed; top:0; left:0; width:100%; height:100%;
+            background:rgba(0,0,0,0.5); justify-content:center; align-items:center;">
+    <div style="background:white; padding:20px; border-radius:12px; width:320px;">
+        <h3>🖼️ ما السؤال الذي تريد طرحه عن الصورة؟</h3>
+        <input id="image-question" placeholder="اكتب سؤالك هنا..." style="width:100%; padding:10px;">
+        <button onclick="sendImageWithQuestion()" style="margin-top:10px; width:100%;">إرسال</button>
+    </div>
+</div>
+
+<script>
+/* عناصر الواجهة */
+const chatBox = document.getElementById("chat-box");
+const userInput = document.getElementById("user-input");
+const sendBtn = document.getElementById("send-btn");
+let abortController = null;
+let currentBotMsgEl = null;
+
+/* إضافة رسالة */
+function addMessage(text, sender, audioUrl = null) {
+    const msg = document.createElement("div");
+    msg.classList.add("msg", sender);
+
+    const textEl = document.createElement("span");
+    textEl.innerText = text;
+    msg.appendChild(textEl);
+
+    if (audioUrl) {
+        const btn = document.createElement("button");
+        btn.classList.add("audio-btn");
+        btn.textContent = "🔊";
+        btn.onclick = () => new Audio(audioUrl).play();
+        msg.appendChild(btn);
+    }
+
+    chatBox.appendChild(msg);
+    chatBox.scrollTop = chatBox.scrollHeight;
+    return msg;
+}
+
+function appendToBot(text) {
+    if (!currentBotMsgEl) currentBotMsgEl = addMessage("", "bot");
+    const span = currentBotMsgEl.querySelector("span");
+    span.innerText += text;
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+function createAudioButton(url) {
+    const btn = document.createElement("button");
+    btn.classList.add("audio-btn");
+    btn.textContent = "🔊";
+    btn.onclick = () => new Audio(url).play();
+    return btn;
+}
+
+/* 🚀 STREAMING — Line-by-Line */
+/* 🚀 STREAMING — Line-by-Line + EMAIL SUPPORT */
+async function sendMessage() {
+    const text = userInput.value.trim();
+    if (!text) return;
+
+    addMessage(text, "user");
+    userInput.value = "";
+
+    // 📧 Detect Email Mode
+    let to_email = null;
+    if (text.match(/(email|ايميل|إرسال|ارسل)/i)) {
+        to_email = prompt("📧 أدخل البريد الإلكتروني:");
+    }
+
+    sendBtn.disabled = true;
+    userInput.disabled = true;
+
+    abortController = new AbortController();
+    currentBotMsgEl = addMessage("", "bot");
+
+    try {
+        const res = await fetch("/api/assistant", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: text, to_email }),
+            signal: abortController.signal
+        });
+
+        // 📨 If email mode → no streaming
+        if (res.headers.get("content-type").includes("application/json")) {
+            const data = await res.json();
+
+            if (data.mode === "email") {
+                addMessage(
+                    data.status === "sent"
+                        ? "📧 تم إرسال البريد بنجاح"
+                        : "❌ فشل الإرسال",
+                    "bot"
+                );
+                sendBtn.disabled = false;
+                userInput.disabled = false;
+                return;
+            }
+        }
+
+        // 🎬 STREAM MODE
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+
+            const events = buffer.split("\n\n");
+            buffer = events.pop();
+
+            for (const ev of events) {
+                if (!ev.startsWith("data:")) continue;
+
+                const payload = ev.slice(5).trim();
+                if (!payload || payload === "[STREAM_OPEN]") continue;
+
+                // 🎧 Audio URL event
+                if (payload.startsWith("[AUDIO]")) {
+                    const url = payload.replace("[AUDIO]", "").trim();
+                    currentBotMsgEl.appendChild(createAudioButton(url));
+                    continue;
+                }
+
+                if (payload === "[END]") continue;
+
+                appendToBot(payload + "\n");
+            }
+        }
+
+    } catch (err) {
+        addMessage("❌ خطأ في الاتصال: " + err.message, "bot");
+    }
+
+    sendBtn.disabled = false;
+    userInput.disabled = false;
+    abortController = null;
+}
+
+
+
+/* 🔊 تسجيل الصوت */
+let mediaRecorder, audioChunks = [], isRecording = false;
+
+async function toggleRecording() {
+    const recordBtn = document.getElementById("record-btn");
+    if (isRecording) {
+        mediaRecorder.stop();
+        recordBtn.classList.remove("recording");
+        recordBtn.textContent = "🎙️ تسجيل";
+        isRecording = false;
+        return;
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRecorder = new MediaRecorder(stream);
+    audioChunks = [];
+
+    mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+
+    mediaRecorder.onstop = async () => {
+        const blob = new Blob(audioChunks, { type: "audio/mp3" });
+        const fd = new FormData();
+        fd.append("file", blob, "voice.mp3");
+
+        const res = await fetch("/api/transcribe", { method: "POST", body: fd });
+        const data = await res.json();
+
+        if (data.transcription) {
+            addMessage("🎤 " + data.transcription, "user");
+            userInput.value = data.transcription;
+            sendMessage();
+        }
+    };
+
+    mediaRecorder.start();
+    recordBtn.classList.add("recording");
+    recordBtn.textContent = "⏹️ إيقاف";
+    isRecording = true;
+}
+
+
+/* 📷 إرسال صورة */
+let selectedImageFile = null;
+
+async function sendImage() {
+    const file = document.getElementById("file-input").files[0];
+    if (!file) return;
+
+    selectedImageFile = file;
+    document.getElementById("question-popup").style.display = "flex";
+}
+
+async function sendImageWithQuestion() {
+    const question = document.getElementById("image-question").value.trim();
+    if (!question) return alert("❗ يرجى كتابة سؤال");
+
+    document.getElementById("question-popup").style.display = "none";
+
+    addMessage("📷 جاري تحليل الصورة...", "user");
+
+    const fd = new FormData();
+    fd.append("file", selectedImageFile);
+    fd.append("question", question);
+
+    const res = await fetch("/api/analyze_image", { method: "POST", body: fd });
+    const data = await res.json();
+
+    addMessage(data.analysis || "❌ خطأ", "bot", data.audio_url);
+}
+
+window.onload = () => fetch("/reset_memory");
+</script>
+
+</body>
+</html>
